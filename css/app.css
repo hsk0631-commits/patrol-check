@@ -277,3 +277,74 @@ code.sync-href{display:block;word-break:break-all;font-size:12px;margin-top:8px}
 .xl-stack{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;box-sizing:border-box}
 .xl-lab{flex:0 0 auto;line-height:1.15}
 .xl-num{flex:1 1 auto;display:flex;align-items:center;justify-content:center;font-weight:700;line-height:1;overflow:hidden;min-height:0}
+
+/* ---------- glove mode toggle (header) ---------- */
+.glove-toggle { border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 700; white-space: nowrap; min-height: 32px; cursor: pointer; }
+.glove-toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.glove-set.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+@media (max-width: 860px) {
+  .topbar { gap: 8px; }
+  .top-mid { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .glove-toggle { padding: 6px 9px; }
+  .sync-pill { padding: 5px 8px; }
+}
+
+/* ---------- NG evidence photo ---------- */
+.ng-photo { margin-top: 8px; padding: 8px; border: 1px dashed #e79b9b; border-radius: 6px; background: #fff; }
+.ng-photo[hidden] { display: none; }
+.ng-photo-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; font-weight: 700; color: var(--ng); margin-bottom: 6px; }
+.ng-photo-h small { font-weight: 400; color: var(--muted); font-size: 11px; }
+.ng-photo .ph img, .issue-b .ph img[data-act="photo-view"] { cursor: zoom-in; }
+.ng-add { min-height: 44px; }
+.photo-viewer { position: fixed; inset: 0; background: rgba(0,0,0,.88); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.photo-viewer img { max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; }
+.pv-close { position: absolute; top: calc(10px + env(safe-area-inset-top)); right: 12px; width: 48px; height: 48px; border-radius: 50%; border: 0; background: #fff; color: #111; font-size: 30px; line-height: 1; cursor: pointer; }
+.pv-miss { color: #fff; }
+
+/* ---------- glove mode: bigger inputs and buttons on screen only ---------- */
+@media screen {
+  body.glove { --tap: 60px; }
+  body.glove .topbar { min-height: 64px; height: auto; }
+  body.glove .glove-toggle { min-height: 46px; font-size: 15px; padding: 8px 16px; }
+  body.glove .bld-toggle button { padding: 12px 18px; font-size: 17px; }
+  body.glove .sync-pill { padding: 10px 14px; font-size: 14px; }
+  body.glove .btn { min-height: 60px; font-size: 18px; padding: 0 22px; }
+  body.glove .btn.sm { min-height: 52px; font-size: 16px; padding: 0 16px; }
+  body.glove input.num { min-height: 68px; font-size: 28px; }
+  body.glove .in-wrap { flex: 1 1 160px; gap: 6px; }
+  body.glove .inputs { gap: 10px; }
+  body.glove .pm { width: 56px; min-height: 68px; font-size: 24px; }
+  body.glove .okng { gap: 10px; }
+  body.glove .okng button { min-height: 68px; font-size: 24px; }
+  body.glove .seg button { min-height: 56px; font-size: 17px; padding: 0 18px; }
+  body.glove .round-tabs button { padding: 18px 22px; font-size: 19px; }
+  body.glove .part-card { min-height: 150px; padding: 24px 20px; }
+  body.glove .part-card .p-name { font-size: 22px; }
+  body.glove .part-card .p-prog { font-size: 28px; }
+  body.glove .part-nav .btn { min-height: 60px; }
+  body.glove .remark { min-height: 56px; font-size: 18px; }
+  body.glove label.field input, body.glove label.field select, body.glove label.field textarea,
+  body.glove .toolbar input[type=search], body.glove .time-in input { min-height: 58px; font-size: 19px; }
+  body.glove .bottom-nav a { padding: 22px 0; font-size: 18px; }
+  body.glove .side nav a { padding: 16px 14px; font-size: 18px; }
+  body.glove .ph img { width: 112px; height: 112px; }
+  body.glove .ph-x { width: 38px; height: 38px; font-size: 24px; top: -12px; right: -12px; }
+  body.glove .tile, body.glove .row-link, body.glove .h-row, body.glove .issue-h { min-height: 64px; }
+  body.glove .item-card h3 { font-size: 18px; }
+  body.glove .spec { font-size: 14px; }
+}
+
+/* mobile header: keep A/B, glove toggle and sync pill on one line; the page title is repeated in the page itself */
+@media (max-width: 560px) {
+  .topbar .top-mid { display: none; }
+  .topbar { justify-content: space-between; }
+}
+@media (max-width: 560px) {
+  .topbar .bld-toggle button { white-space: nowrap; }
+}
+@media (max-width: 380px) {
+  .topbar { gap: 6px; padding: 0 8px; }
+  body.glove .topbar .bld-toggle button { padding: 10px 12px; }
+  body.glove .topbar .glove-toggle { padding: 8px 12px; }
+  body.glove .topbar .sync-pill { padding: 8px 10px; }
+}

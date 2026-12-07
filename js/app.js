@@ -727,6 +727,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   }
   const getPhoto = (id) => run("photos", "readonly", (s) => s.get(id)).then((r) => r || null);
   const allPhotos = () => run("photos", "readonly", (s) => s.getAll()).then((r) => r || []);
+  const deletePhoto = (id) => run("photos", "readwrite", (s) => s.delete(id));
   async function markPhotoSynced(id) {
     const p = await getPhoto(id);
     if (!p) return;
@@ -739,7 +740,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
   global.PatrolDB = {
     open, uuid, newRecord, getRecord, saveRecord, putRecordRaw, allRecords, listRecords, deleteRecordHard,
-    savePhoto, getPhoto, allPhotos, markPhotoSynced, photoId, getMeta, setMeta
+    savePhoto, getPhoto, allPhotos, deletePhoto, markPhotoSynced, photoId, getMeta, setMeta
   };
 })(window);
 
@@ -947,7 +948,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     let pulled = 0, pushed = 0;
     try {
       // photos first so records never point at missing photos
-      const photos = (await PatrolDB.allPhotos()).filter((p) => !p.synced && p.blob);
+      const photos = (await PatrolDB.allPhotos()).filter((p) => !p.synced && !p.localOnly && p.blob);
       for (const p of photos) {
         const data = await blobToB64(p.blob);
         await call("putPhoto", { id: p.id, mime: p.blob.type || "image/jpeg", data });
@@ -1747,16 +1748,17 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   global.ExportEngine = { exportRecord, downloadBlob, loadTemplate, enlargeWorkbook, FONT_SCALE };
 })(window);
 
-/* 순회검사 앱 v1.2 */
+/* 순회검사 앱 v1.2.9 */
 (function () {
   "use strict";
   const $ = (sel, el = document) => el.querySelector(sel);
   const $$ = (sel, el = document) => Array.from(el.querySelectorAll(sel));
-  const VERSION = "1.2";
+  const VERSION = "1.2.9";
   const ROUNDS = [["first", "초물"], ["mid", "중물"], ["last", "종물"]];
   const RLABEL = { first: "초물", mid: "중물", last: "종물" };
   const ROLES = ["관리자", "품질팀", "현장 검사자", "조회"];
   const MAX_PHOTOS = 4;
+  const MAX_NG_PHOTOS = 3;
 
   const state = {
     forms: null, layouts: null,
@@ -1769,7 +1771,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     hist: { from: "", to: "", formId: "", status: "", q: "" },
     issueFilter: "open", openIssue: "",
     stdFormId: "",
-    sync: { status: "off", pending: 0 }
+    sync: { status: "off", pending: 0 },
+    glove: lsGet("patrol.glove") === "1"
   };
 
   /* ---------- small utils ---------- */
@@ -1797,6 +1800,20 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     catch (e) { return { name: "", role: "관리자" }; }
   }
   function saveProfile() { lsSet("patrol.profile", JSON.stringify(state.profile)); }
+
+  /* ---------- glove mode (bigger inputs/buttons, per device, default OFF) ---------- */
+  function applyGlove() { document.body.classList.toggle("glove", !!state.glove); }
+  function setGlove(on) {
+    state.glove = !!on;
+    lsSet("patrol.glove", state.glove ? "1" : "0");
+    applyGlove();
+    for (const b of $$('[data-act="glove"]')) {
+      b.classList.toggle("on", state.glove);
+      b.setAttribute("aria-pressed", state.glove ? "true" : "false");
+      if (b.classList.contains("glove-toggle")) b.textContent = state.glove ? "장갑 ON" : "장갑 OFF";
+      if (b.classList.contains("glove-set")) b.textContent = "장갑 모드: " + (state.glove ? "켜짐" : "꺼짐");
+    }
+  }
 
   /* ---------- permissions ---------- */
   const isManager = () => state.profile.role === "관리자" || state.profile.role === "품질팀";
@@ -2123,6 +2140,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         <header class="topbar no-print">
           <div class="bld-toggle">${["A", "B"].map((b) => `<button data-act="bld" data-b="${b}" class="${state.building === b ? "on" : ""}">${bName(b)}</button>`).join("")}</div>
           <div class="top-mid">${esc(opts && opts.title || "")}</div>
+          <button type="button" class="glove-toggle no-print ${state.glove ? "on" : ""}" data-act="glove" aria-pressed="${state.glove ? "true" : "false"}" title="입력칸과 버튼을 크게 (장갑 끼고 쓰기)">${state.glove ? "장갑 ON" : "장갑 OFF"}</button>
           ${state.sync.status === "off" ? `<a class="sync-pill off" href="#/settings" title="설정에서 연결">동기화 안 함</a>` : `<button class="sync-pill ${sl.c}" data-act="sync-now" title="눌러서 지금 동기화">${esc(sl.t)}</button>`}
         </header>
         <main class="content">${content}</main>
@@ -2261,6 +2279,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (!state.rec || state.rec.id !== id) { state.rec = await PatrolDB.getRecord(id); snap(state.rec); state.part = null; }
     const rec = state.rec;
     if (!rec || rec.deleted) return `<div class="card">검사를 찾을 수 없습니다. <a href="#/history">검사 관리</a></div>`;
+    await loadNgPhotos(rec.id);
     const form = formById(rec.formId);
     if (!form) return `<div class="card">이 검사의 양식(${esc(rec.formId)})이 현재 앱에 없습니다.</div>`;
     const edit = canEdit(rec);
@@ -2346,6 +2365,58 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
   function judgeLabel(j) { return j === "OK" ? "적합" : j === "NG" ? "부적합" : j === "?" ? "판정 필요" : "미검사"; }
 
+  /* ---------- NG evidence photos: kept on this device only (separate IndexedDB meta, never in the synced record) ---------- */
+  const ngpCache = {};
+  async function loadNgPhotos(recId) {
+    if (!ngpCache[recId]) {
+      let m = null;
+      try { m = await PatrolDB.getMeta("ngphotos:" + recId, null); } catch (e) { m = null; }
+      ngpCache[recId] = (m && typeof m === "object" && !Array.isArray(m)) ? m : {};
+    }
+    return ngpCache[recId];
+  }
+  function ngPhotoList(rec, key) {
+    const m = rec && ngpCache[rec.id];
+    const a = m && m[key];
+    return Array.isArray(a) ? a : [];
+  }
+  async function saveNgPhotos(recId) {
+    await PatrolDB.setMeta("ngphotos:" + recId, ngpCache[recId] || {});
+  }
+  function ngPhotoBlock(rec, it, rd, edit) {
+    const key = ikey(it, rd);
+    const ids = ngPhotoList(rec, key);
+    const ng = itemJudge(rec, it, rd).j === "NG";
+    if (!ng && !ids.length) return `<div class="ng-photo" data-ngp="${esc(key)}" hidden></div>`;
+    const thumbs = ids.map((pid) => `<span class="ph"><img data-photo="${esc(pid)}" data-act="photo-view" alt="부적합 사진">${edit ? `<button type="button" class="ph-x" data-act="ng-photo-del" data-key="${esc(key)}" data-id="${esc(pid)}" title="삭제">×</button>` : ""}</span>`).join("");
+    const add = edit && ng && ids.length < MAX_NG_PHOTOS
+      ? `<label class="btn ghost sm file-btn ng-add">📷 부적합 사진<input type="file" accept="image/*" capture="environment" data-act="ng-photo" data-key="${esc(key)}"></label>` : "";
+    return `<div class="ng-photo" data-ngp="${esc(key)}">
+      <div class="ng-photo-h"><span>부적합 사진${ids.length ? ` ${ids.length}/${MAX_NG_PHOTOS}` : ""}</span><small>이 기기에만 저장</small></div>
+      <div class="photo-row">${thumbs}${add}</div>
+    </div>`;
+  }
+  function splitItemKey(key) {
+    const i = String(key).lastIndexOf("|");
+    return [String(key).slice(0, i), String(key).slice(i + 1)];
+  }
+  async function refreshNgPhoto(key) {
+    const rec = state.rec;
+    const box = $(`#app .ng-photo[data-ngp="${CSS.escape(key)}"]`);
+    if (!rec || !box) return;
+    const [itemId, rd] = splitItemKey(key);
+    const it = findItem(itemId);
+    if (!it || rd !== state.round) return;
+    const sig = (itemJudge(rec, it, rd).j === "NG" ? "1" : "0") + ":" + ngPhotoList(rec, key).join(",");
+    if (box.dataset.sig === sig) return;
+    const holder = document.createElement("div");
+    holder.innerHTML = ngPhotoBlock(rec, it, rd, canEdit(rec));
+    const nb = holder.firstElementChild;
+    nb.dataset.sig = sig;
+    box.replaceWith(nb);
+    loadPhotos();
+  }
+
   function renderItem(rec, it, rd, edit) {
     const ij = itemJudge(rec, it, rd);
     const spec = effSpecText(rec, it);
@@ -2408,6 +2479,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
           <button data-act="manual" data-item="${esc(it.id)}" data-j="NG" class="${mj === "NG" ? "on ng" : ""}" ${dis}>부적합</button>
           <button data-act="manual" data-item="${esc(it.id)}" data-j="" class="${!mj ? "on" : ""}" ${dis}>자동</button>
         </div>
+        ${ngPhotoBlock(rec, it, rd, edit)}
         ${it.remarkCell ? `<input type="text" class="remark" placeholder="비고" data-act="remark" data-item="${esc(it.id)}" data-before="${esc(remark)}" value="${esc(remark)}" ${dis}>` : ""}
       </div>
     </article>`;
@@ -2494,7 +2566,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   async function viewIssues() {
     const recs = (await PatrolDB.listRecords()).filter((r) => r.building === state.building);
     const all = [];
-    for (const r of recs) for (const n of ngList(r)) all.push({ r, n });
+    for (const r of recs) { await loadNgPhotos(r.id); for (const n of ngList(r)) all.push({ r, n }); }
     const f = state.issueFilter;
     const list = all.filter(({ n }) => f === "all" || (f === "open" ? !n.issue.closed : !!n.issue.closed));
     const body = list.length ? list.map(({ r, n }) => {
@@ -2516,6 +2588,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
           <label class="field"><span>조치 내용</span><textarea data-iss="action" rows="2" ${editable ? "" : "disabled"}>${esc(is.action || "")}</textarea></label>
           <div class="row2"><label class="field"><span>재검사 값</span><input type="text" inputmode="decimal" data-iss="recheck" value="${esc(is.recheck || "")}" ${editable ? "" : "disabled"}></label>
           <div class="field"><span class="lab">재검사 판정</span><b class="jl ${recheckJ === "OK" ? "ok" : recheckJ === "NG" ? "ng" : ""}">${recheckJ === "OK" ? "적합" : recheckJ === "NG" ? "부적합" : recheckJ === "unknown" ? "판정 필요" : "-"}</b></div></div>
+          ${(() => { const ids = ngPhotoList(r, n.key); return ids.length ? `<div class="field"><span class="lab">부적합 사진 (이 기기에만 저장)</span><div class="photo-row">${ids.map((pid) => `<span class="ph"><img data-photo="${esc(pid)}" data-act="photo-view" alt="부적합 사진"></span>`).join("")}</div></div>` : ""; })()}
           <div class="field"><span class="lab">조치 사진 (${(is.photos || []).length}/${MAX_PHOTOS})</span><div class="photo-row">${(is.photos || []).map((p) => `<span class="ph"><img data-photo="${esc(p)}" alt="사진"></span>`).join("")}
             ${editable && (is.photos || []).length < MAX_PHOTOS ? `<label class="btn ghost file-btn">사진 추가<input type="file" accept="image/*" capture="environment" data-act="issue-photo"></label>` : ""}</div></div>
           <div class="stack-row">${editable ? (is.closed ? `<button class="btn secondary" data-act="issue-close" data-v="0">다시 열기</button>` : `<button class="btn ok" data-act="issue-close" data-v="1">조치 완료</button>`) : ""}
@@ -2587,6 +2660,10 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         ${c.url ? `<div class="sync-qr-box"><p class="muted">휴대전화으로 아래 무늬를 찍으면, 공개 사이트에서 잠금 비밀번호를 연 뒤 동기화 주소가 들어갑니다.</p><div id="sync-qr"></div></div>` : ""}
         </div>
       </section>
+      <section class="panel"><div class="panel-h"><h2>화면</h2></div><div class="pad">
+        <div class="stack-row"><button type="button" class="btn secondary glove-set ${state.glove ? "on" : ""}" data-act="glove" aria-pressed="${state.glove ? "true" : "false"}">장갑 모드: ${state.glove ? "켜짐" : "꺼짐"}</button></div>
+        <p class="muted">켜면 입력칸과 버튼이 커져서 장갑을 끼고도 누르기 쉽습니다. 이 기기에만 저장되고, 인쇄·엑셀은 바뀌지 않습니다.</p>
+      </div></section>
       <section class="panel"><div class="panel-h"><h2>백업 · 복원 (JSON)</h2></div><div class="pad">
         <p class="muted">이 기기의 검사 ${counts}건, 기준정보, 사진을 파일 하나로 저장합니다.</p>
         <div class="stack-row"><button class="btn" data-act="backup">백업 파일 저장</button>
@@ -2626,11 +2703,27 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const act = btn.dataset.act;
     if (btn.tagName === "INPUT" || btn.tagName === "TEXTAREA" || btn.tagName === "SELECT") return;
     const rec = state.rec;
+    if (act === "ng-photo") return;   // file input inside a label: let the picker open
     switch (act) {
       case "bld":
         state.building = btn.dataset.b; lsSet("patrol.building", state.building);
         if (["inspect", "print"].includes(state.route.name)) return go("#/");
         return render();
+      case "glove": setGlove(!state.glove); return;
+      case "photo-view": return openPhotoViewer(btn.dataset.photo || (btn.querySelector("img") && btn.querySelector("img").dataset.photo));
+      case "photo-viewer-close": return closePhotoViewer();
+      case "ng-photo-del": {
+        const key = btn.dataset.key, pid = btn.dataset.id;
+        if (!rec || !confirm("이 부적합 사진을 지울까요?")) return;
+        const m = await loadNgPhotos(rec.id);
+        m[key] = (m[key] || []).filter((x) => x !== pid);
+        if (!m[key].length) delete m[key];
+        await saveNgPhotos(rec.id);
+        closePhotoViewer();
+        await refreshNgPhoto(key);
+        toast("사진을 지웠습니다");
+        return;
+      }
       case "sync-now": {
         const r = await Sync.syncNow();
         if (r.skipped) toast("설정에서 동기화 주소를 먼저 넣어 주세요");
@@ -2764,6 +2857,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (el) { el.textContent = judgeLabel(ij.j) + (ij.manual ? " (수동)" : ""); el.className = "jl " + (ij.j === "NG" ? "ng" : ij.j === "OK" ? "ok" : ""); }
     const card = el && el.closest(".item-card");
     if (card) card.className = `item-card j-${ij.j === "NG" ? "ng" : ij.j === "OK" ? "ok" : "none"}`;
+    refreshNgPhoto(ikey(it, state.round));
     const form = formById(rec.formId);
     const tab = $(`[data-act="round"][data-r="${state.round}"] small`);
     if (tab && form) { const s = roundStats(rec, form, state.round); tab.textContent = `${s.done}/${s.total}`; }
@@ -2846,6 +2940,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     await rerenderKeep();
   }
   async function onKeyDown(e) {
+    if (photoViewerOpen() && (e.code === "Escape" || e.key === "Escape")) { e.preventDefault(); closePhotoViewer(); return; }
     const rec = state.rec;
     if (!rec || !canEdit(rec) || e.ctrlKey || e.metaKey || e.altKey) return;
     const el = e.target;
@@ -2964,6 +3059,23 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       if (el.dataset.iss === "recheck") return rerenderKeep();
       return;
     }
+    if (el.dataset.act === "ng-photo") {
+      const file = el.files && el.files[0];
+      if (!file || !rec) return;
+      const key = el.dataset.key;
+      try {
+        const m = await loadNgPhotos(rec.id);
+        const list = (m[key] || []).slice();
+        if (list.length >= MAX_NG_PHOTOS) return toast(`부적합 사진은 ${MAX_NG_PHOTOS}장까지입니다`);
+        const blob = await compressImage(file);
+        const id = await PatrolDB.savePhoto(blob, { localOnly: true });
+        list.push(id); m[key] = list;
+        await saveNgPhotos(rec.id);
+        toast("부적합 사진을 넣었습니다");
+        await refreshNgPhoto(key);
+      } catch (err) { console.error(err); toast("사진을 넣지 못했습니다"); }
+      return;
+    }
     if (el.dataset.act === "photo" || el.dataset.act === "issue-photo") {
       const file = el.files && el.files[0];
       if (!file) return;
@@ -3035,7 +3147,9 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const records = await PatrolDB.allRecords();
     const photos = [];
     for (const p of await PatrolDB.allPhotos()) if (p.blob) photos.push({ id: p.id, data: await blobToDataUrl(p.blob) });
-    const data = { app: "patrol", v: 2, exportedAt: new Date().toISOString(), records, photos };
+    const ngPhotos = {};
+    for (const r of records) { const m = await PatrolDB.getMeta("ngphotos:" + r.id, null); if (m && Object.keys(m).length) ngPhotos[r.id] = m; }
+    const data = { app: "patrol", v: 2, exportedAt: new Date().toISOString(), records, photos, ngPhotos };
     ExportEngine.downloadBlob(new Blob([JSON.stringify(data)], { type: "application/json" }), `순회검사_백업_${today()}.json`);
     toast(`백업 저장: 기록 ${records.length}건, 사진 ${photos.length}장`);
   }
@@ -3056,11 +3170,38 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         const blob = await (await fetch(p.data)).blob();
         await PatrolDB.savePhoto(blob, { id: p.id }); pn++;
       }
+      for (const [rid, m] of Object.entries(data.ngPhotos || {})) {
+        if (!m || typeof m !== "object") continue;
+        const cur = await PatrolDB.getMeta("ngphotos:" + rid, null);
+        const merged = Object.assign({}, cur || {});
+        for (const [k, ids] of Object.entries(m)) {
+          if (!Array.isArray(ids)) continue;
+          merged[k] = [...new Set(((merged[k] || []).concat(ids)))].slice(0, MAX_NG_PHOTOS);
+        }
+        await PatrolDB.setMeta("ngphotos:" + rid, merged);
+        ngpCache[rid] = merged;
+      }
       await loadStandards();
       Sync.schedule();
       toast(`복원: 기록 ${n}건, 사진 ${pn}장`);
       render();
     } catch (err) { toast("복원 실패: " + err.message); }
+  }
+
+  function photoViewerOpen() { return !!document.getElementById("photo-viewer"); }
+  function closePhotoViewer() { const v = document.getElementById("photo-viewer"); if (v) v.remove(); }
+  async function openPhotoViewer(id) {
+    if (!id) return;
+    closePhotoViewer();
+    const p = await PatrolDB.getPhoto(id);
+    const blob = p && p.blob;
+    const v = document.createElement("div");
+    v.id = "photo-viewer"; v.className = "photo-viewer no-print";
+    v.innerHTML = `<button type="button" class="pv-close" data-act="photo-viewer-close" aria-label="닫기">×</button>
+      ${blob ? `<img alt="부적합 사진">` : `<p class="pv-miss">사진을 찾을 수 없습니다</p>`}`;
+    if (blob) v.querySelector("img").src = URL.createObjectURL(blob);
+    v.addEventListener("click", (e) => { if (e.target === v || e.target.closest("[data-act=photo-viewer-close]")) closePhotoViewer(); });
+    document.body.appendChild(v);
   }
 
   function compressImage(file) {
@@ -3125,6 +3266,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
   /* ---------- boot ---------- */
   async function boot() {
+    applyGlove();
     try {
       const probe = await DataSource.probe();
       if (probe.mode === "locked") {
