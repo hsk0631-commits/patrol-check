@@ -1597,7 +1597,7 @@
     $("#app").innerHTML = r.name === "print" ? html : shell(html, { title: titles[r.name] || "" });
     document.documentElement.dataset.view = r.name;
     loadPhotos();
-    if (r.name === "inspect") restoreScroll();
+    if (r.name === "inspect") { restoreScroll(); applyPendingFocus(); }
   }
   function restoreScroll() { if (state._scroll != null) { window.scrollTo(0, state._scroll); state._scroll = null; } }
   async function rerenderKeep() { state._scroll = window.scrollY; await render(); }
@@ -1753,6 +1753,7 @@
         ${markets.length ? `<div class="seg">${[["domestic", "내수"], ["europe", "유럽"]].map(([k, l]) => `<button data-act="market" data-m="${k}" class="${rec.market === k ? "on" : ""}" ${edit ? "" : "disabled"}>${l}</button>`).join("")}</div>` : ""}
         ${prev && edit ? `<button class="btn ghost sm" data-act="copy-prev" data-from="${prev}">${RLABEL[prev]} 값 복사</button>` : ""}
       </div>
+      ${edit ? `<details class="keys-legend" open><summary>키패드: Enter 다음  ·  + 이전  ·  − 부호  ·  * 적합  ·  / 부적합</summary></details>` : ""}
       <div class="items">${items}</div>
       ${renderRecordFoot(rec, form, j, edit)}`;
   }
@@ -1766,11 +1767,12 @@
     const dis = edit ? "" : "disabled";
     let body = "";
     const subs = it.subfields.filter((sf) => sfVisible(rec, sf) && ((sf.rounds && sf.rounds[rd]) || []).length);
-    for (const sf of subs) {
+    const sampleLetter = (sf) => { const s = String((sf && sf.sample) || "").trim(); return /^[A-D]$/.test(s) ? s : ""; };
+    const sideOf = (sf) => { const spec = (sf && sf.specText) || it.specText || ""; return (spec.match(/\(?(앞|뒤)\)?/) || [])[1] || ""; };
+    const renderSub = (sf, tagText) => {
       const fields = sf.rounds[rd];
-      const tags = FormUtil.sfTag(sf, it);
       let subSpecText = !changed && sf.specText && sf.specText !== it.specText ? sf.specText : "";
-      if (subSpecText && /(앞|뒤)/.test(tags)) subSpecText = subSpecText.replace(/\s*[（(]?[앞뒤][）)]?/g, " ").replace(/\s+/g, " ").trim();
+      if (subSpecText && /(앞|뒤)/.test(tagText || "")) subSpecText = subSpecText.replace(/\s*[（(]?[앞뒤][）)]?/g, " ").replace(/\s+/g, " ").trim();
       const subSpec = subSpecText ? `<span class="sub-spec">${esc(subSpecText)}</span>` : "";
       let inputs;
       if (it.inputType === "okng") {
@@ -1784,12 +1786,26 @@
           const v = cur.value ?? "", jj = cur.judgment || "";
           const pre = (f.preprint || f.token || "").replace(/\s+/g, "");
           const lab = pre && !/^[0-9]/.test(pre) ? `<span class="pre-lab">${esc(pre)}</span>` : "";
-          return `<span class="in-wrap">${lab}<input type="text" inputmode="decimal" autocomplete="off" data-act="num" data-item="${esc(it.id)}" data-addr="${f.addr}" data-before="${esc(v)}" class="num ${jj === "OK" ? "ok" : jj === "NG" ? "ng" : ""}" value="${esc(v)}" ${dis}>${edit ? `<button class="pm" data-act="neg" tabindex="-1" title="부호 바꾸기">±</button>` : ""}</span>`;
+          return `<span class="in-wrap">${lab}<input type="text" inputmode="decimal" enterkeyhint="next" autocomplete="off" data-act="num" data-item="${esc(it.id)}" data-addr="${f.addr}" data-before="${esc(v)}" class="num ${jj === "OK" ? "ok" : jj === "NG" ? "ng" : ""}" value="${esc(v)}" ${dis}>${edit ? `<button class="pm" data-act="neg" tabindex="-1" title="부호 바꾸기">±</button>` : ""}</span>`;
         }).join("") + `</div>`;
       }
-      body += `<div class="subrow">${tags || subSpec ? `<div class="tag">${esc(tags)} ${subSpec}</div>` : ""}${inputs}</div>`;
+      return `<div class="subrow">${tagText || subSpec ? `<div class="tag">${esc(tagText)} ${subSpec}</div>` : ""}${inputs}</div>`;
+    };
+    const letters = [...new Set(subs.map(sampleLetter).filter(Boolean))];
+    const sides = [...new Set(subs.map(sideOf).filter(Boolean))];
+    if (letters.length >= 2 && sides.length >= 2) {
+      const sideRank = (s) => (s === "앞" ? 0 : s === "뒤" ? 1 : 2);
+      for (const letter of letters.sort()) {
+        const group = subs.filter((sf) => sampleLetter(sf) === letter).sort((a, b) => sideRank(sideOf(a)) - sideRank(sideOf(b)));
+        body += `<div class="sample-block"><div class="sample-head">시료 ${esc(letter)}</div>`;
+        for (const sf of group) body += renderSub(sf, sideOf(sf));
+        body += `</div>`;
+      }
+      for (const sf of subs.filter((sf) => !sampleLetter(sf))) body += renderSub(sf, FormUtil.sfTag(sf, it));
+    } else {
+      for (const sf of subs) body += renderSub(sf, FormUtil.sfTag(sf, it));
     }
-    const remark = it.remarkCell ? ((rec.remarks[it.sheet] || {})[it.remarkCell] || "") : "";
+        const remark = it.remarkCell ? ((rec.remarks[it.sheet] || {})[it.remarkCell] || "") : "";
     const mj = (rec.manual || {})[ikey(it, rd)] || "";
     return `<article class="item-card j-${ij.j === "NG" ? "ng" : ij.j === "OK" ? "ok" : "none"}" data-item="${esc(it.id)}">
       <div class="item-left">
@@ -2164,7 +2180,94 @@
     if (tab && form) { const s = roundStats(rec, form, state.round); tab.textContent = `${s.done}/${s.total}`; }
   }
 
-  function onInput(e) {
+  function focusInput(el) {
+    if (!el) return;
+    el.focus();
+    try { if (el.select) el.select(); } catch (err) { /* ignore */ }
+    try { el.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" }); } catch (err) { /* ignore */ }
+  }
+  function applyPendingFocus() {
+    let el = null;
+    if (state._focusFirst) {
+      el = $("#app input.num:not([disabled])") || $("#app .item-card .okng button");
+    } else if (state._focusItem) {
+      const card = $(`.item-card[data-item="${CSS.escape(state._focusItem)}"]`);
+      el = card && (card.querySelector("input.num:not([disabled])") || card.querySelector(".okng button"));
+    }
+    state._focusFirst = null;
+    state._focusItem = null;
+    if (el) focusInput(el);
+  }
+  function inspectNumInputs() { return $$("#app input.num:not([disabled])"); }
+  function nextRoundOrStay() {
+    const idx = ROUNDS.findIndex((x) => x[0] === state.round);
+    if (idx >= 0 && idx < ROUNDS.length - 1) {
+      state.round = ROUNDS[idx + 1][0];
+      state._focusFirst = true;
+      return true;
+    }
+    return false;
+  }
+  async function moveNum(from, dir) {
+    const list = inspectNumInputs();
+    const i = list.indexOf(from);
+    if (i < 0) return;
+    const nxt = list[i + dir];
+    if (nxt) { focusInput(nxt); return; }
+    if (dir > 0 && nextRoundOrStay()) await rerenderKeep();
+  }
+  async function markItemAndNext(card, j) {
+    const rec = state.rec;
+    if (!rec || !card) return;
+    const it = findItem(card.dataset.item);
+    if (!it) return;
+    const k = ikey(it, state.round);
+    rec.manual = rec.manual || {};
+    logChange(rec, `m|${it.id}|${state.round}`, rec.manual[k] || "자동", j);
+    rec.manual[k] = j;
+    const cards = $$("#app .item-card");
+    const ci = cards.indexOf(card);
+    const next = cards[ci + 1];
+    if (next) state._focusItem = next.dataset.item;
+    else if (nextRoundOrStay()) { /* round advanced, first input */ }
+    await persist();
+    await rerenderKeep();
+  }
+  async function onKeyDown(e) {
+    const rec = state.rec;
+    if (!rec || !canEdit(rec) || e.ctrlKey || e.metaKey || e.altKey) return;
+    const el = e.target;
+    const isNum = el && el.dataset && el.dataset.act === "num";
+    const code = e.code;
+    if ((code === "Enter" || code === "NumpadEnter") && isNum) {
+      e.preventDefault();
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      await moveNum(el, 1);
+      return;
+    }
+    if (code === "NumpadAdd" && isNum) {
+      e.preventDefault();
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      await moveNum(el, -1);
+      return;
+    }
+    if (code === "NumpadSubtract" && isNum) {
+      e.preventDefault();
+      const v = el.value.trim();
+      el.value = v.startsWith("-") ? v.slice(1) : (v === "" ? "-" : "-" + v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    if (code === "NumpadMultiply" || code === "NumpadDivide") {
+      const card = (el && el.closest && el.closest(".item-card")) || $("#app .item-card");
+      if (!card) return;
+      e.preventDefault();
+      if (isNum) el.dispatchEvent(new Event("change", { bubbles: true }));
+      await markItemAndNext(card, code === "NumpadMultiply" ? "OK" : "NG");
+    }
+  }
+
+    function onInput(e) {
     const el = e.target;
     const rec = state.rec;
     if (el.id === "item-q") { state.q = el.value; clearTimeout(onInput._q); onInput._q = setTimeout(async () => { await rerenderKeep(); const q = $("#item-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }, 250); return; }
@@ -2407,6 +2510,8 @@
       app.addEventListener("click", onClick);
       app.addEventListener("input", onInput);
       app.addEventListener("change", onChange);
+      app.addEventListener("keydown", onKeyDown);
+      app.addEventListener("focusin", (e) => { if (e.target && e.target.classList && e.target.classList.contains("num")) focusInput(e.target); });
       window.addEventListener("hashchange", () => { state.openIssue = state.openIssue; render(); });
       Sync.onChange((s) => {
         state.sync = s;
@@ -2433,7 +2538,19 @@
       $("#app").innerHTML = `<div class="wrap"><div class="card"><h2>양식 데이터를 불러오지 못했습니다</h2>
         <p>PC에서는 폴더 안의 <strong>순회검사앱.exe</strong>를 실행해 주세요.</p><pre style="white-space:pre-wrap;font-size:12px">${esc(String(err))}</pre></div></div>`;
     }
-    if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
+    if ("serviceWorker" in navigator && location.protocol !== "file:") {
+      navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
+        reg.update().catch(() => {});
+        document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
+      }).catch(() => {});
+      if (navigator.serviceWorker.controller) {
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          if (onKeyDown._reloading) return;
+          onKeyDown._reloading = true;
+          location.reload();
+        });
+      }
+    }
   }
 
   document.addEventListener("DOMContentLoaded", boot);
