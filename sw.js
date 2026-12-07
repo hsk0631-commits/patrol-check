@@ -1,4 +1,4 @@
-const CACHE = "patrol-v1.2.2";
+const CACHE = "patrol-v1.2.3";
 const SHELL = ["./", "./index.html", "./manifest.json", "./css/app.css", "./js/app.js", "./vendor/exceljs.min.js"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

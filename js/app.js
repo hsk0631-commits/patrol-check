@@ -180,6 +180,18 @@
       }
     }
     it.subfields = (it.subfields || []).filter((sf) => !sf.hidden);
+    // 상/중/하 measurement: use only 상 and 하 (중 is not measured).
+    const preOf = (f) => String((f && (f.preprint || f.token)) || "").replace(/[\s:]/g, "");
+    for (const sf of it.subfields) {
+      for (const rd of ["first", "mid", "last"]) {
+        const arr = (sf.rounds && sf.rounds[rd]) || [];
+        const pres = arr.map(preOf);
+        if (pres.includes("상") && pres.includes("하") && pres.includes("중")) {
+          sf.rounds[rd] = arr.filter((f) => preOf(f) !== "중");
+          sf._droppedMid = true;
+        }
+      }
+    }
     let lastSample = "";
     const lastSpecByMarket = {};
     let lastFrontBack = "";
@@ -944,13 +956,13 @@
   }
 
   function allowedMarketAddrs(record, form, sheetName) {
-    if (!form || !record || !record.market || typeof FormUtil === "undefined") return null;
+    if (!form || !record || typeof FormUtil === "undefined") return null;
     let any = false;
     const allow = new Set();
     for (const it of form.items || []) {
       if (it.hidden || it.sheet !== sheetName) continue;
       for (const sf of it.subfields || []) {
-        if (FormUtil.sfMarket(sf)) any = true;
+        if (FormUtil.sfMarket(sf) || sf._droppedMid) any = true;
         if (!FormUtil.sfVisible(record, sf)) continue;
         for (const rd of ["first", "mid", "last"]) {
           for (const f of (sf.rounds && sf.rounds[rd]) || []) if (f.addr) allow.add(f.addr);
