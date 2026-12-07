@@ -112,6 +112,9 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       m = raw.match(new RegExp(num + "\\s*" + unit + "?" + paren + "\\s*(?:이상|MIN|min)(?:일것)?"));
       if (m) return [{ kind: "min", text, min: +m[1] }];
     }
+    // One-sided drawing tolerance, e.g. 4.4 -0.1 → 4.3~4.4
+    if ((m = raw.match(new RegExp("^" + num + "\\s+([+-]" + num + ")$"))))
+      return unequal(m[1], 0, m[2]);
     return [];
   }
 
@@ -267,9 +270,153 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       }
       for (const it of items) if (!it.hidden) normalizeItem(it);
     }
+    applyPairLabels(pack);
+    splitDivergentItems(pack);
     applyNameOverrides(pack);
     moveGuestItems(pack);
     return pack;
+  }
+
+
+  function labelKey(pre) {
+    return String(pre || "").replace(/\s+/g, "").replace(/[:：]/g, "");
+  }
+  function isPreprintLabel(text) {
+    const compact = String(text || "").replace(/\s+/g, "");
+    return /^(상|하|중|좌|우|앞|뒤|A|B|C|D|S|A:|B:|상:|하:|좌:|우:|A-좌|B-좌|A-우|B-우)$/.test(compact);
+  }
+  function specSliceForLabel(text, pre) {
+    const lab = labelKey(pre);
+    if (!lab || !text) return "";
+    const s = String(text);
+    const re = /(좌|우|상|하|앞|뒤)\s*[:：]/g;
+    const marks = [];
+    let m;
+    while ((m = re.exec(s))) marks.push({ lab: m[1], at: m.index, end: m.index + m[0].length });
+    if (marks.length < 2) return "";
+    for (let i = 0; i < marks.length; i++) {
+      if (marks[i].lab === lab) {
+        const from = marks[i].end;
+        const to = i + 1 < marks.length ? marks[i + 1].at : s.length;
+        return s.slice(from, to).trim();
+      }
+    }
+    return "";
+  }
+  function specFingerprint(specs) {
+    const list = (specs || []).filter((s) => s && s.kind && s.kind !== "unparsed");
+    if (!list.length) return "u:" + String((specs && specs[0] && specs[0].text) || "");
+    return list.map((s) => [s.kind, s.min, s.max, s.nom].join(",")).join("|");
+  }
+  function specsForField(it, sf, field, rec) {
+    const ovr = rec && rec.specs && rec.specs[it.id];
+    const pre = field && (field.preprint || field.token);
+    const baseText = ovr != null ? ovr : ((sf && sf.specText) || (it && it.specText) || "");
+    const sliced = specSliceForLabel(baseText, pre);
+    if (sliced) {
+      const p = parseSpecText(sliced);
+      return p.length ? p : [];
+    }
+    if (ovr != null) return parseSpecText(ovr);
+    if (sf && sf.specText) {
+      const p = parseSpecText(sf.specText);
+      if (p.length) return p;
+    }
+    if (it && it.specs && it.specs.length) {
+      const parsed = it.specs.filter((s) => s && s.kind && s.kind !== "unparsed");
+      const fps = new Set(parsed.map((s) => specFingerprint([s])));
+      if (fps.size <= 1) return parsed.length ? parsed : it.specs;
+    }
+    return parseSpecText((it && it.specText) || "");
+  }
+  function applyPairLabels(pack) {
+    for (const f of pack.forms || []) {
+      for (const it of f.items || []) {
+        if (it.hidden || !/직각/.test(it.name || "")) continue;
+        for (const sf of it.subfields || []) {
+          for (const rd of ["first", "mid", "last"]) {
+            const arr = (sf.rounds && sf.rounds[rd]) || [];
+            if (arr.length !== 2) continue;
+            if (!arr.every((t) => !labelKey(t.preprint || t.token))) continue;
+            const sorted = arr.slice().sort((a, b) => (a.c || 0) - (b.c || 0));
+            if ((sorted[1].c || 0) - (sorted[0].c || 0) !== 1) continue;
+            sorted[0].preprint = "좌";
+            sorted[1].preprint = "우";
+          }
+        }
+      }
+    }
+  }
+  function splitDivergentItems(pack) {
+    for (const f of pack.forms || []) {
+      const items = f.items || [];
+      const out = [];
+      for (const it of items) {
+        if (it.hidden || it._splitDone) { out.push(it); continue; }
+        const groups = [];
+        let cur = [], curFp = null, curText = it.specText || "";
+        let inherited = parseSpecText(it.specText);
+        for (const sf of it.subfields || []) {
+          const st = String(sf.specText || "").trim();
+          let fp;
+          if (st) {
+            const p = parseSpecText(st);
+            const specs = p.length ? p : [{ kind: "unparsed", text: st }];
+            fp = specFingerprint(specs);
+            if (p.length) inherited = p;
+          } else {
+            fp = curFp || specFingerprint(inherited);
+          }
+          if (cur.length && fp !== curFp) {
+            groups.push({ subfields: cur, text: curText });
+            cur = [];
+          }
+          if (!cur.length) curText = st || it.specText || "";
+          cur.push(sf);
+          curFp = fp;
+        }
+        if (cur.length) groups.push({ subfields: cur, text: curText });
+        if (groups.length <= 1) { out.push(it); continue; }
+        it._splitDone = true;
+        groups.forEach((g, idx) => {
+          const first = g.subfields[0];
+          const last = g.subfields[g.subfields.length - 1];
+          const parsed = parseSpecText(g.text);
+          const specs = parsed.length ? parsed : (g.text ? [{ kind: "unparsed", text: g.text }] : (it.specs || []));
+          if (idx === 0) {
+            it.subfields = g.subfields;
+            it.specText = g.text || it.specText;
+            it.specs = specs;
+            it.startRow = first.row != null ? first.row : it.startRow;
+            it.endRow = last.row != null ? last.row : it.endRow;
+            out.push(it);
+          } else {
+            out.push(Object.assign({}, it, {
+              id: it.id + "#" + (first.row != null ? first.row : idx),
+              name: (g.text || it.name || "").trim() || it.name,
+              specText: g.text,
+              specs: specs,
+              subfields: g.subfields,
+              startRow: first.row,
+              endRow: last.row,
+              _splitOff: true,
+              _splitFrom: it.id,
+              no: it.no
+            }));
+          }
+        });
+      }
+      f.items = out;
+    }
+  }
+  function sheetFirstItemRow(formItems, sheetName) {
+    let m = Infinity;
+    for (const f of (formItems && formItems.forms) || []) {
+      for (const it of f.items || []) {
+        if (it.sheet === sheetName && it.startRow != null) m = Math.min(m, it.startRow);
+      }
+    }
+    return Number.isFinite(m) ? m : null;
   }
 
   function dec64(s) {
@@ -329,7 +476,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   }
 
   global.SpecUtil = { toNum, judgeOne, judgeValue, formatSpec, parseSpecText };
-  global.FormUtil = { sfMarket, sfVisible, sfTag, formMarkets, isSpecLikeLabel, normalizePack, layoutNotesForItem, formItemsFor, formParts, partKey, recordHasItemValues };
+  global.FormUtil = { sfMarket, sfVisible, sfTag, formMarkets, isSpecLikeLabel, normalizePack, layoutNotesForItem, formItemsFor, formParts, partKey, recordHasItemValues, specsForField, isPreprintLabel, labelKey, specSliceForLabel, applyPairLabels, splitDivergentItems, sheetFirstItemRow };
 })(window);
 
 /* Data source: local plaintext (PC folder) or encrypted bundle (public site).
@@ -971,15 +1118,38 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (remark != null && remark !== "") {
       return base ? String(base) + "\n" + remark : String(remark);
     }
-    if (entered == null || entered === "") return base;
-    const ev = (typeof entered === "object") ? (entered.value ?? "") : entered;
+    const ev = (entered == null || entered === "") ? "" : ((typeof entered === "object") ? (entered.value ?? "") : entered);
+    const injected = (fill.preprints && fill.preprints[key]) || "";
+    const compact = String(base || "").replace(/\s+/g, "");
+    const labelOf = (s) => (typeof FormUtil !== "undefined" && FormUtil.isPreprintLabel) ? (FormUtil.isPreprintLabel(s) || FormUtil.isPreprintLabel(String(s || "").replace(/\s+/g, ""))) : /^(상|하|중|좌|우|앞|뒤|A|B|C|D|S|A:|B:|상:|하:|좌:|우:|A-좌|B-좌|A-우|B-우)$/.test(String(s || "").replace(/\s+/g, ""));
+    const baseLabel = labelOf(compact) ? String(base).replace(/\s+$/, "") : "";
+    const lab = baseLabel || (labelOf(injected) ? injected : "");
+    if ((ev === "" || ev == null) && !entered) return base;
+    if ((ev === "" || ev == null) && lab) return { label: lab, value: "", preprint: true };
+    if (lab) return { label: lab, value: ev, preprint: true };
     if (ev === "" || ev == null) return base;
-    // preprint labels stay; value follows
-    const compact = String(base).replace(/\s+/g, "");
-    const preprint = /^(상|하|중|좌|우|A|B|C|D|S|A:|B:|상:|하:|A-좌|B-좌|A-우|B-우)$/.test(compact);
-    if (preprint) return String(base).replace(/\s+$/, "") + (String(base).endsWith(":") ? " " : " ") + ev;
     if (!base) return String(ev);
     return String(ev);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function valueFontPt(st, cellHmm, scale) {
+    const base = ((st && st.font && st.font.size) || 11) * (scale || 1);
+    const avail = (cellHmm || 0) * 2.83465 - base * 1.2 - 1.5;
+    if (avail < base * 1.2) return base;
+    return Math.max(base * 1.6, Math.min(base * 2.7, avail * 0.88));
+  }
+  function cellInnerHtml(display, st, cellHmm, scale) {
+    if (display && typeof display === "object" && display.preprint) {
+      const lab = escapeHtml(display.label || "");
+      const val = escapeHtml(String(display.value ?? ""));
+      const vp = valueFontPt(st, cellHmm, scale);
+      const num = val ? `<span class="xl-num" style="font-size:${vp}pt">${val}</span>` : "";
+      return `<div class="xl-stack"><span class="xl-lab">${lab}</span>${num}</div>`;
+    }
+    return escapeHtml(display == null ? "" : String(display)).replace(/\n/g, "<br>");
   }
 
   function styleAttr(st, cell, display, scale) {
@@ -1140,6 +1310,25 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       if (allowed && !allowed.has(addr)) continue;
       fill.values[sheetName + "!" + addr] = val;
     }
+    fill.preprints = {};
+    if (form) {
+      const items = (typeof FormUtil !== "undefined" && FormUtil.formItemsFor) ? FormUtil.formItemsFor(form, record) : (form.items || []);
+      const seen = new Set();
+      for (const it of items) {
+        if (!it || it.sheet !== sheetName) continue;
+        for (const sf of it.subfields || []) {
+          for (const rd of ["first", "mid", "last"]) {
+            for (const f of (sf.rounds && sf.rounds[rd]) || []) {
+              if (!f || !f.addr || seen.has(f.addr)) continue;
+              const lab = String(f.preprint || f.token || "").replace(/\s+$/, "");
+              if (!lab) continue;
+              fill.preprints[sheetName + "!" + f.addr] = lab;
+              seen.add(f.addr);
+            }
+          }
+        }
+      }
+    }
     const rmap = (record.remarks && record.remarks[sheetName]) || {};
     for (const [addr, val] of Object.entries(rmap)) {
       fill.remarks[sheetName + "!" + addr] = val;
@@ -1190,9 +1379,11 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         const text = cellDisplay(cell, layout.name, fill);
         const rs = cell.rs || 1, cs = cell.cs || 1;
         const span = (rs > 1 ? ` rowspan="${rs}"` : "") + (cs > 1 ? ` colspan="${cs}"` : "");
-        const escaped = String(text)
-          .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-          .replace(/\n/g, "<br>");
+        let cellHmm = 0;
+        for (let rr = r; rr < r + rs; rr++) {
+          if (rowH[rr] && !rowH[rr].hidden) cellHmm += (rowH[rr].mm || 0) * SY;
+        }
+        const escaped = cellInnerHtml(text, st, cellHmm, (SX + SY) / 2);
         body += `<td${span} style="${styleAttr(st, cell, text, (SX + SY) / 2)}">${escaped}</td>`;
       }
       body += "</tr>";
@@ -1228,16 +1419,17 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     return { html, info };
   }
 
-  function cropLayout(layout, items) {
+  function cropLayout(layout, items, headerTo) {
     if (!layout || !items || !items.length) return layout;
-    let headerTo = Infinity;
     const keep = new Set();
+    let itemStart = Infinity;
     for (const it of items) {
       const a = it.startRow, b = it.endRow || a;
       if (a == null) continue;
-      headerTo = Math.min(headerTo, a);
+      itemStart = Math.min(itemStart, a);
       for (let r = a; r <= b; r++) keep.add(r);
     }
+    if (headerTo == null || !Number.isFinite(headerTo)) headerTo = itemStart;
     if (!Number.isFinite(headerTo)) return layout;
     const keepRow = (r) => r < headerTo || keep.has(r);
     const rows = (layout.rows || []).map((r) => keepRow(r.i) ? r : Object.assign({}, r, { hidden: true }));
@@ -1266,7 +1458,10 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       if (!layout) continue;
       if (form && form.sheets && form.sheets.indexOf(name) < 0 && typeof FormUtil !== "undefined") {
         const extras = FormUtil.formItemsFor(form, record).filter((it) => it.sheet === name);
-        if (extras.length) layout = cropLayout(layout, extras);
+        if (extras.length) {
+          const headerTo = (typeof FormUtil.sheetFirstItemRow === "function") ? FormUtil.sheetFirstItemRow(formItems, name) : null;
+          layout = cropLayout(layout, extras, headerTo);
+        }
       }
       const fill = buildFill(record, formItems, name);
       // also map signs onto header cells if we can find 작성/검토/승인 label right-cells from layout.header
@@ -1306,13 +1501,33 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     return PrintEngine.injectTime(existing, times || {});
   }
 
-  function fillValue(cell, ev) {
+  function labelOf(text) {
+    const s = String(text || "").replace(/\n/g, " ").trim();
+    if (typeof FormUtil !== "undefined" && FormUtil.isPreprintLabel) return FormUtil.isPreprintLabel(s) || FormUtil.isPreprintLabel(s.replace(/\s+/g, ""));
+    return /^(상|하|중|좌|우|앞|뒤|A|B|C|D|S)\s*:?\s*$/.test(s) || /^(A-좌|B-좌|A-우|B-우)$/.test(s);
+  }
+  function fillValue(cell, ev, injected) {
     const prev = cell.value;
-    if (typeof prev === "string" && /^(상|하|중|좌|우|A|B|C|D|S)\s*:?\s*$/.test(prev.replace(/\n/g, "").trim())) {
-      cell.value = prev.trim() + " " + ev;
-    } else {
-      cell.value = ev;
+    let lab = "";
+    if (typeof prev === "string" && labelOf(prev)) lab = String(prev).replace(/\s+$/, "").replace(/\n+$/, "");
+    else if (injected && labelOf(injected)) lab = String(injected).replace(/\s+$/, "");
+    if (lab) {
+      const font = cell.font || {};
+      const base = font.size || 11;
+      const rowH = (cell.worksheet && cell.worksheet.getRow(cell.row).height) || (base * 2);
+      const valSize = Math.max(base, Math.min(base * 2.6, Math.max(base, rowH - base * 1.25 - 2)));
+      const color = font.color;
+      const face = { name: font.name, family: font.family, scheme: font.scheme };
+      const labFont = Object.assign({}, face, { size: base, bold: !!font.bold, italic: !!font.italic });
+      const valFont = Object.assign({}, face, { size: valSize, bold: true });
+      if (color) { labFont.color = color; valFont.color = color; }
+      cell.value = { richText: [
+        { font: labFont, text: lab.replace(/\n/g, "") + "\n" },
+        { font: valFont, text: String(ev) }
+      ] };
+      return;
     }
+    cell.value = ev;
   }
 
   async function exportRecord(record, formItems) {
@@ -1349,12 +1564,13 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       if (!ws) continue;
       if (extraSheets.has(sheetName) && typeof FormUtil !== "undefined") {
         const extras = FormUtil.formItemsFor(form, record).filter((it) => it.sheet === sheetName);
-        let headerTo = Infinity;
+        let headerTo = (typeof FormUtil.sheetFirstItemRow === "function") ? FormUtil.sheetFirstItemRow(formItems, sheetName) : Infinity;
+        if (headerTo == null) headerTo = Infinity;
         const keepR = new Set();
         for (const it of extras) {
           const a = it.startRow, b = it.endRow || a;
           if (a == null) continue;
-          headerTo = Math.min(headerTo, a);
+          if (!Number.isFinite(headerTo)) headerTo = a;
           for (let r = a; r <= b; r++) keepR.add(r);
         }
         if (Number.isFinite(headerTo)) {
@@ -1387,7 +1603,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       for (const [addr, rec] of Object.entries(vals)) {
         const ev = (rec && typeof rec === "object") ? rec.value : rec;
         if (ev == null || ev === "") continue;
-        fillValue(ws.getCell(addr), ev);
+        const key = sheetName + "!" + addr;
+        fillValue(ws.getCell(addr), ev, fill.preprints && fill.preprints[key]);
       }
       const remarks = (record.remarks && record.remarks[sheetName]) || {};
       for (const [addr, text] of Object.entries(remarks)) {
@@ -1501,7 +1718,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (rec && rec.specs && rec.specs[it.id] != null) return rec.specs[it.id];
     return it.specText || "";
   }
-  function specsFor(rec, it, sf) {
+  function specsFor(rec, it, sf, field) {
+    if (typeof FormUtil !== "undefined" && FormUtil.specsForField) return FormUtil.specsForField(it, sf, field, rec);
     if (rec && rec.specs && rec.specs[it.id] != null) return SpecUtil.parseSpecText(rec.specs[it.id]);
     const list = it.specs || [];
     if (sf && sf.variant && sf.variant !== "내수" && sf.variant !== "유럽") {
@@ -2422,7 +2640,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   }
 
   function specsForAddr(rec, it, addr) {
-    for (const sf of it.subfields) for (const [rd] of ROUNDS) for (const f of (sf.rounds && sf.rounds[rd]) || []) if (f.addr === addr) return specsFor(rec, it, sf);
+    for (const sf of it.subfields) for (const [rd] of ROUNDS) for (const f of (sf.rounds && sf.rounds[rd]) || []) if (f.addr === addr) return specsFor(rec, it, sf, f);
     return specsFor(rec, it, null);
   }
 
@@ -2679,7 +2897,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
           const cur = getVal(rec, it.sheet, f.addr);
           if (src && src.value !== "" && !(cur && cur.value !== "")) {
             const j = it.inputType === "okng" ? src.value : null;
-            setVal(rec, it.sheet, f.addr, src.value, j, specsFor(rec, it, sf)); n++;
+            setVal(rec, it.sheet, f.addr, src.value, j, specsFor(rec, it, sf, f)); n++;
           }
         });
       }
