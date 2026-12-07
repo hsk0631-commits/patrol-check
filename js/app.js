@@ -115,6 +115,14 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     // One-sided drawing tolerance, e.g. 4.4 -0.1 → 4.3~4.4
     if ((m = raw.match(new RegExp("^" + num + "\\s+([+-]" + num + ")$"))))
       return unequal(m[1], 0, m[2]);
+    // Drop a trailing side tag and try again so 앞/뒤 variants share one parsed spec.
+    if (/[（(]\s*[앞뒤]\s*[）)]$/.test(raw)) {
+      const inner = raw.replace(/\s*[（(]\s*[앞뒤]\s*[）)]$/, "").trim();
+      if (inner && inner !== raw) {
+        const retry = parseSpecText(inner);
+        if (retry.length) return retry.map((s) => Object.assign({}, s, { text: text }));
+      }
+    }
     return [];
   }
 
@@ -305,7 +313,10 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   }
   function specFingerprint(specs) {
     const list = (specs || []).filter((s) => s && s.kind && s.kind !== "unparsed");
-    if (!list.length) return "u:" + String((specs && specs[0] && specs[0].text) || "");
+    if (!list.length) {
+      const raw = String((specs && specs[0] && specs[0].text) || "").replace(/\s*[（(]\s*[앞뒤]\s*[）)]/g, " ").replace(/\s+/g, " ").trim();
+      return "u:" + raw;
+    }
     return list.map((s) => [s.kind, s.min, s.max, s.nom].join(",")).join("|");
   }
   function specsForField(it, sf, field, rec) {
@@ -433,7 +444,9 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (!src || !dst) return;
     for (const it of src.items || []) {
       if (it.hidden || it.guestFormId) continue;
-      if (!/직각/.test(it.name || "")) continue;
+      // Source-sheet block from the first moved item through row 30 ( inclusive of a following one-row spec ).
+      const a = it.startRow;
+      if (a == null || a < 18 || a > 30) continue;
       it.originFormId = src.id;
       it.guestFormId = dst.id;
       dst.items.push(it);
