@@ -80,6 +80,9 @@
       return [{ kind: "max", text, max: +m[1] }];
     if ((m = raw.match(new RegExp("^" + num + "\\s*" + unit + "?" + paren + "\\s*(?:이상|MIN|min)(?:일것)?$"))))
       return [{ kind: "min", text, min: +m[1] }];
+    // Bare torque with a parenthetical unit conversion is an upper limit.
+    if ((m = raw.match(new RegExp("^" + num + "\\s*(?:N\\.?\\s*m|N·m|Nm)\\s*\\(\\s*" + num + "\\s*Kgf\\.?\\s*cm\\s*\\)\\s*$", "i"))))
+      return [{ kind: "max", text, max: +m[1] }];
 
     // Prefix/suffix around a single clear limit, e.g. a prefixed plus-minus or a "이상일것" minimum
     const plusMinus = (raw.match(/±|\+\//g) || []).length;
