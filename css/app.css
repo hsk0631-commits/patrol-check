@@ -203,6 +203,17 @@ table.mini th, table.mini td { border-bottom: 1px solid var(--line); padding: 5p
 .keys-legend summary { cursor: pointer; font-weight: 700; color: #3b4b66; list-style: none; }
 .keys-legend summary::-webkit-details-marker { display: none; }
 
+
+.part-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 8px 0 16px; }
+.part-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 18px 16px; min-height: 112px; border: 1px solid var(--line); border-radius: 12px; background: #fff; text-align: left; cursor: pointer; box-shadow: 0 1px 2px rgba(23,36,28,0.06); }
+.part-card:hover, .part-card:focus { outline: 3px solid #c2410c; outline-offset: 1px; }
+.part-card.sel { outline: 3px solid #c2410c; background: #fff7f2; }
+.part-card .p-num { font-family: var(--mono); font-size: 12px; font-weight: 800; color: #c2410c; }
+.part-card .p-name { font-size: 16px; font-weight: 800; line-height: 1.3; }
+.part-card .p-prog { font-family: var(--mono); font-size: 22px; font-weight: 800; }
+.part-card .p-meta { font-size: 13px; color: var(--muted); }
+.part-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
+
 @media (max-width: 860px) {
   .side { display: none; }
   .topbar { padding: 0 12px; height: 52px; }
@@ -225,7 +236,7 @@ table.mini th, table.mini td { border-bottom: 1px solid var(--line); padding: 5p
   .row3 { grid-template-columns: 1fr; }
   .top-mid { font-size: 14px; }
 }
-@media (max-width: 420px) { .row2 { grid-template-columns: 1fr; } .tiles { grid-template-columns: 1fr; } }
+@media (max-width: 420px) { .row2 { grid-template-columns: 1fr; } .tiles { grid-template-columns: 1fr; } .part-grid { grid-template-columns: 1fr; } }
 
 /* Print preview on screen */
 .print-preview-wrap { background: #c5c5c5; padding: 16px; overflow: auto; }
@@ -257,3 +268,8 @@ table.xl-sheet td, table.xl-sheet th {
   .side, .topbar, .bottom-nav, .print-bar { display: none !important; }
 }
 
+
+.sync-qr-box{margin-top:16px}
+#sync-qr{max-width:240px;background:#fff;padding:8px;border-radius:8px}
+#sync-qr svg{width:100%;height:auto;display:block}
+code.sync-href{display:block;word-break:break-all;font-size:12px;margin-top:8px}
