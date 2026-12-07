@@ -1543,6 +1543,105 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     cell.value = ev;
   }
 
+
+  // View-size bump for downloaded workbooks. Print still uses fit-to-page so the sheet stays on one page.
+  const FONT_SCALE = 1.5;
+
+  function bumpSize(sz, factor) {
+    const n = (sz == null || sz === 0) ? 11 : Number(sz);
+    if (!Number.isFinite(n) || n <= 0) return Math.round(11 * factor * 10) / 10;
+    return Math.round(n * factor * 10) / 10;
+  }
+  function copyFont(font) {
+    if (!font) return null;
+    const size = typeof font.size === "number" ? font.size : 11;
+    const out = { size: size };
+    if (font.name) out.name = String(font.name);
+    if (typeof font.family === "number") out.family = font.family;
+    if (font.scheme) out.scheme = String(font.scheme);
+    if (typeof font.charset === "number") out.charset = font.charset;
+    if (font.bold) out.bold = true;
+    if (font.italic) out.italic = true;
+    if (font.underline) out.underline = font.underline;
+    if (font.vertAlign) out.vertAlign = font.vertAlign;
+    if (font.strike) out.strike = true;
+    if (font.color && typeof font.color === "object") {
+      const c = {};
+      if (font.color.argb) c.argb = String(font.color.argb);
+      if (font.color.theme != null) c.theme = font.color.theme;
+      if (font.color.tint != null) c.tint = font.color.tint;
+      if (Object.keys(c).length) out.color = c;
+    }
+    return out;
+  }
+  function scaleFont(font, factor) {
+    const src = copyFont(font) || { size: 11 };
+    src.size = bumpSize(src.size, factor);
+    return src;
+  }
+  function collectFontSnaps(ws) {
+    let lastRow = Math.max(ws.rowCount || 0, ws.actualRowCount || 0, 1);
+    let lastCol = Math.max(ws.columnCount || 0, 1);
+    for (let c = 1; c <= 60; c++) if (ws.getColumn(c).width) lastCol = Math.max(lastCol, c);
+    for (let r = 1; r <= 80; r++) if (ws.getRow(r).height) lastRow = Math.max(lastRow, r);
+    const snaps = [];
+    const seen = new Set();
+    for (let r = 1; r <= lastRow; r++) {
+      const row = ws.getRow(r);
+      for (let c = 1; c <= lastCol; c++) {
+        const cell = row.getCell(c);
+        const tcell = (cell && cell.master && cell.master.address) ? cell.master : cell;
+        const key = ws.name + "!" + (tcell && tcell.address);
+        if (!tcell || seen.has(key)) continue;
+        seen.add(key);
+        const v = tcell.value;
+        let rich = null;
+        if (v && typeof v === "object" && Array.isArray(v.richText)) {
+          rich = v.richText.map((run) => ({ text: run.text, font: copyFont(run.font || tcell.font) }));
+        }
+        snaps.push({ cell: tcell, font: copyFont(tcell.font), rich: rich });
+      }
+    }
+    return { snaps, lastRow, lastCol };
+  }
+  function scaleRowCols(ws, factor, lastRow, lastCol) {
+    for (let r = 1; r <= lastRow; r++) {
+      const row = ws.getRow(r);
+      if (row.height != null && row.height !== 0) row.height = bumpSize(row.height, factor);
+    }
+    for (let c = 1; c <= lastCol; c++) {
+      const col = ws.getColumn(c);
+      if (col.width != null && col.width !== 0) col.width = Math.round(col.width * factor * 100) / 100;
+    }
+    const props = ws.properties;
+    if (props && props.defaultRowHeight) props.defaultRowHeight = bumpSize(props.defaultRowHeight, factor);
+    if (!ws.pageSetup) ws.pageSetup = {};
+    ws.pageSetup.fitToPage = true;
+    ws.pageSetup.fitToWidth = 1;
+    ws.pageSetup.fitToHeight = 1;
+    ws.pageSetup.scale = 100;
+  }
+  function applyFontSnaps(snaps, factor) {
+    for (const s of snaps) {
+      if (s.rich) {
+        s.cell.value = { richText: s.rich.map((run) => ({ text: run.text, font: scaleFont(run.font, factor) })) };
+      }
+      if (s.font) s.cell.font = scaleFont(s.font, factor);
+    }
+  }
+  function enlargeWorkbook(wb, factor) {
+    if (!wb || !factor || factor === 1) return;
+    const all = [];
+    const sheets = [];
+    for (const ws of wb.worksheets) {
+      const { snaps, lastRow, lastCol } = collectFontSnaps(ws);
+      all.push.apply(all, snaps);
+      sheets.push({ ws, lastRow, lastCol });
+    }
+    for (const s of sheets) scaleRowCols(s.ws, factor, s.lastRow, s.lastCol);
+    applyFontSnaps(all, factor);
+  }
+
   async function exportRecord(record, formItems) {
     const wb = await loadTemplate(record.building);
     const form = (formItems.forms || []).find((f) => f.id === record.formId);
@@ -1628,6 +1727,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       }
     }
 
+    enlargeWorkbook(wb, FONT_SCALE);
     const buf = await wb.xlsx.writeBuffer();
     const blob = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     const safe = String(form.name).replace(/[\\/:*?"<>|,']/g, "_").replace(/\s+/g, "_");
@@ -1644,7 +1744,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
   }
 
-  global.ExportEngine = { exportRecord, downloadBlob, loadTemplate };
+  global.ExportEngine = { exportRecord, downloadBlob, loadTemplate, enlargeWorkbook, FONT_SCALE };
 })(window);
 
 /* 순회검사 앱 v1.2 */
