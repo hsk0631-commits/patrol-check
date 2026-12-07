@@ -64,6 +64,7 @@ a { color: var(--accent); }
 .panel-h h2 { margin: 0; font-size: 15px; }
 .panel-h a { font-size: 13px; text-decoration: none; }
 .pad { padding: 14px 16px; }
+.note.tight { margin: 4px 0 0; padding: 4px 8px; font-size: 12px; }
 .note { background: var(--warn-bg); border: 1px solid #f0dc9a; padding: 10px 12px; margin-bottom: 12px; font-size: 14px; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--tap); padding: 0 16px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font-weight: 700; text-decoration: none; border-radius: var(--radius); font-size: 15px; }
 .btn.secondary { background: #fff; color: var(--ink); border-color: var(--line); }

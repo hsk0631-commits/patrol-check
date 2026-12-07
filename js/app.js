@@ -43,31 +43,212 @@
   }
 
 
-  /* Parse an edited SPEC text (기준정보). Unclear text -> [] (manual judgment). */
+  /* Parse an edited SPEC text (기준정보). Unclear or multi-limit text -> [] (manual). */
   function parseSpecText(text) {
     if (text == null) return [];
-    const raw = String(text).replace(/[◈★˹˼「」『』]/g, " ").replace(/[Ø∅ΦФφ]/g, " ").replace(/\s+/g, " ").trim();
-    if (!raw || /\n/.test(String(text).trim()) || /[좌우:]/.test(raw)) return [];
+    const original = String(text);
+    if (/\n/.test(original.trim())) return [];
+    const raw = original.replace(/[◈★˹˼「」『』]/g, " ").replace(/[Ø∅ΦФφ]/g, " ").replace(/\s+/g, " ").trim();
+    if (!raw) return [];
     const num = "([+-]?\\d+(?:\\.\\d+)?)";
+    const unit = "(?:mm|㎜|kgf(?:[·.](?:㎝|cm))?|N\\.m|Nm|N|g|°|㎝|cm)";
+    const paren = "(?:\\s*\\([^)]{0,48}\\))?";
     let m;
-    if ((m = raw.match(new RegExp("^" + num + "\\s*(?:±|\\+/-)\\s*" + num + "$")))) {
-      const n = +m[1], d = Math.abs(+m[2]);
+
+    function bilateral(n, d) {
+      n = +n; d = Math.abs(+d);
       return [{ kind: "bilateral", text, nom: n, min: n - d, max: n + d }];
     }
-    if ((m = raw.match(new RegExp("^" + num + "\\s+" + num + "\\s*/\\s*" + num + "$")))) {
-      const n = +m[1], a = +m[2], b = +m[3];
+    function unequal(n, a, b) {
+      n = +n; a = +a; b = +b;
       return [{ kind: "unequal", text, nom: n, min: n + Math.min(a, b), max: n + Math.max(a, b) }];
     }
-    if ((m = raw.match(new RegExp("^" + num + "\\s*~\\s*" + num + "$")))) {
+
+    if ((m = raw.match(new RegExp("^" + num + "\\s*(?:±|\\+/-)\\s*" + num + "(?:\\s*" + unit + ")?(?:\\s+\\S{1,8})?$"))))
+      return bilateral(m[1], m[2]);
+    if ((m = raw.match(new RegExp("^" + num + "\\s+" + num + "\\s*/\\s*" + num + "$"))))
+      return unequal(m[1], m[2], m[3]);
+    if ((m = raw.match(new RegExp("^" + num + "\\s+" + num + "\\s+" + num + "$")))) {
+      // nom +upper +lower (slash omitted)
+      if (/[+-]/.test(m[2]) || /[+-]/.test(m[3])) return unequal(m[1], m[2], m[3]);
+    }
+    if ((m = raw.match(new RegExp("^" + num + "\\s*~\\s*" + num + "(?:\\s*" + unit + ")?" + paren + "$")))) {
       const a = +m[1], b = +m[2];
       return [{ kind: "range", text, min: Math.min(a, b), max: Math.max(a, b) }];
     }
-    if ((m = raw.match(new RegExp("^" + num + "\\s*(?:mm|kgf|N|°)?\\s*이하$")))) return [{ kind: "max", text, max: +m[1] }];
-    if ((m = raw.match(new RegExp("^" + num + "\\s*(?:mm|kgf|N|°)?\\s*이상$")))) return [{ kind: "min", text, min: +m[1] }];
+    if ((m = raw.match(new RegExp("^" + num + "\\s*" + unit + "?" + paren + "\\s*(?:이하|MAX|max)(?:일것)?$"))))
+      return [{ kind: "max", text, max: +m[1] }];
+    if ((m = raw.match(new RegExp("^" + num + "\\s*" + unit + "?" + paren + "\\s*(?:이상|MIN|min)(?:일것)?$"))))
+      return [{ kind: "min", text, min: +m[1] }];
+
+    // Prefix/suffix around a single clear limit, e.g. a prefixed plus-minus or a "이상일것" minimum
+    const plusMinus = (raw.match(/±|\+\//g) || []).length;
+    const tilde = (raw.match(/~/g) || []).length;
+    if (plusMinus === 1) {
+      m = raw.match(new RegExp(num + "\\s*°?\\s*(?:±|\\+/-)\\s*" + num));
+      if (m) return bilateral(m[1], m[2]);
+    }
+    if (tilde === 1) {
+      m = raw.match(new RegExp(num + "\\s*~\\s*" + num));
+      if (m) return [{ kind: "range", text, min: Math.min(+m[1], +m[2]), max: Math.max(+m[1], +m[2]) }];
+    }
+    if ((raw.match(/이하|MAX|max/g) || []).length === 1) {
+      m = raw.match(new RegExp(num + "\\s*" + unit + "?" + paren + "\\s*(?:이하|MAX|max)(?:일것)?"));
+      if (m) return [{ kind: "max", text, max: +m[1] }];
+    }
+    const minWords = (raw.match(/이상|MIN|min/g) || []).length;
+    if (minWords >= 1 && minWords <= 2) {
+      m = raw.match(new RegExp(num + "\\s*" + unit + "?" + paren + "\\s*(?:이상|MIN|min)(?:일것)?"));
+      if (m) return [{ kind: "min", text, min: +m[1] }];
+    }
     return [];
   }
 
+  /* ---------- form helpers (내수/유럽, labels, extractor cleanup) ---------- */
+  const KNOWN_SAMPLE = new Set(["POS", "N-POS", "앞", "뒤", "좌", "우", "LH", "RH", "LHD", "RHD", "내수", "유럽"]);
+  function sfMarket(sf) {
+    if (!sf) return "";
+    for (const x of [sf.market, sf.variant, sf.sample]) {
+      if (x === "내수" || x === "유럽") return x;
+    }
+    return "";
+  }
+  function isSpecLikeLabel(text, itemSpec) {
+    const t = String(text || "").trim();
+    if (!t || KNOWN_SAMPLE.has(t) || /^[A-D]$/.test(t)) return false;
+    const spec = String(itemSpec || "").trim();
+    if (spec && (t === spec || spec.indexOf(t) >= 0 || t.indexOf(spec) >= 0)) return true;
+    if (/^\d/.test(t) && /[±~+\-]|이하|이상|MAX|MIN|kgf|Nm|N\b/.test(t)) return true;
+    return false;
+  }
+  function sfVisible(rec, sf) {
+    const m = sfMarket(sf);
+    if (!m || !rec || !rec.market) return true;
+    const want = rec.market === "europe" ? "유럽" : rec.market === "domestic" ? "내수" : "";
+    if (!want) return true;
+    return m === want;
+  }
+  function sfTag(sf, it) {
+    const parts = [];
+    const spec = (sf && sf.specText) || (it && it.specText) || "";
+    const side = (spec.match(/\(?(앞|뒤)\)?/) || [])[1];
+    if (side) parts.push(side);
+    let sample = String((sf && sf.sample) || "").trim();
+    if (isSpecLikeLabel(sample, spec) || sample === "내수" || sample === "유럽") sample = "";
+    if (sample) {
+      if (/^[A-D]$/.test(sample)) parts.push("시료 " + sample);
+      else if (!/^[0-9ØΦФ.]/.test(sample)) parts.push(sample);
+    }
+    return parts.filter((x, i, a) => a.indexOf(x) === i).join(" · ");
+  }
+  function formMarkets(form) {
+    const s = new Set();
+    for (const it of form.items || []) {
+      if (it.hidden) continue;
+      for (const sf of it.subfields || []) {
+        const m = sfMarket(sf);
+        if (m) s.add(m);
+      }
+    }
+    return [...s];
+  }
+
+  function layoutNotesForItem(it, layouts) {
+    if (!layouts || !it.sheet) return [];
+    const b = it.id && it.id[0];
+    const pack = (layouts[it.building] || (b === "A" || b === "B" ? layouts[b] : null) || {});
+    const sh = pack[it.sheet];
+    if (!sh || !sh.cells) return [];
+    const notes = [];
+    for (const cell of sh.cells) {
+      if (cell.r < it.startRow || cell.r > it.endRow) continue;
+      const v = String(cell.v || "").replace(/\s+/g, " ").trim();
+      if (/차종만 해당|만 해당/.test(v)) notes.push(v);
+    }
+    return notes;
+  }
+
+  function normalizeItem(it) {
+    for (const sf of it.subfields || []) {
+      const first = (sf.rounds && sf.rounds.first) || [];
+      if (!first.length && (isSpecLikeLabel(sf.sample, it.specText) || isSpecLikeLabel(sf.variant, it.specText) || !sf.sample)) {
+        sf.hidden = true;
+        sf.rounds = { first: [], mid: [], last: [] };
+      }
+    }
+    it.subfields = (it.subfields || []).filter((sf) => !sf.hidden);
+    let lastSample = "";
+    const lastSpecByMarket = {};
+    let lastFrontBack = "";
+    const sideOf = (s) => /뒤/.test(s || "") ? "뒤" : /앞/.test(s || "") ? "앞" : "";
+    for (const sf of it.subfields || []) {
+      const m = sfMarket(sf);
+      if (m && !sf.market) sf.market = m;
+      if (sf.variant === "내수" || sf.variant === "유럽") sf.variant = "";
+      if (sf.specText) {
+        lastSpecByMarket[m || "_"] = sf.specText;
+        if (sideOf(sf.specText)) lastFrontBack = sf.specText;
+      } else {
+        const cand = lastSpecByMarket[m || "_"] || "";
+        if (lastFrontBack && cand && sideOf(cand) && sideOf(cand) !== sideOf(lastFrontBack)) sf.specText = lastFrontBack;
+        else if (cand) sf.specText = cand;
+        else if (lastFrontBack) sf.specText = lastFrontBack;
+        if (sf.specText) lastSpecByMarket[m || "_"] = sf.specText;
+      }
+      if (isSpecLikeLabel(sf.sample, it.specText) || isSpecLikeLabel(sf.variant, it.specText)) {
+        if (lastSample) { sf.sample = lastSample; sf.variant = lastSample; }
+        else { sf.sample = ""; sf.variant = ""; }
+      } else if (sf.sample && !isSpecLikeLabel(sf.sample, it.specText) && sf.sample !== "내수" && sf.sample !== "유럽") {
+        lastSample = sf.sample;
+      }
+    }
+    const parsed = (it.specs || []).filter((s) => s && s.kind && s.kind !== "unparsed");
+    if (!parsed.length) {
+      const p = parseSpecText(it.specText);
+      if (p.length) it.specs = p;
+    }
+  }
+
+  function normalizePack(pack, layouts) {
+    if (!pack || pack._normalized) return pack;
+    pack._normalized = true;
+    const forms = pack.forms || [];
+    for (const form of forms) {
+      const items = form.items || [];
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        it.building = form.building;
+        const notes = layoutNotesForItem(it, layouts);
+        if (notes.length) it.notes = Array.from(new Set((it.notes || []).concat(notes)));
+        // Split extraction: same name, next item has no spec (e.g. a numeric item whose next row is an empty-spec okng sample).
+        const nxt = items[i + 1];
+        if (nxt && nxt.name === it.name && nxt.sheet === it.sheet && !it.hidden && !nxt.hidden
+            && !(nxt.specText && String(nxt.specText).trim()) && (it.specText && String(it.specText).trim())
+            && (nxt.inputType === "okng" || !nxt.specs || !nxt.specs.length)) {
+          const from = (it.subfields[0] && it.subfields[0].sample) || "";
+          if (/^[A-D]$/.test((from)) === false && it.subfields[0]) {
+            const pre = ((((it.subfields[0].rounds || {}).first) || [])[0] || {}).preprint || "";
+            if (/^A/.test(pre.replace(/\s/g, ""))) it.subfields[0].sample = "A";
+          }
+          for (const sf of nxt.subfields || []) {
+            if (!sf.sample) {
+              const pre = ((((sf.rounds || {}).first) || [])[0] || {}).preprint || "";
+              const p = pre.replace(/\s/g, "");
+              if (/^B/.test(p)) sf.sample = "B";
+              else if (/^A/.test(p)) sf.sample = "A";
+            }
+            it.subfields.push(sf);
+          }
+          nxt.hidden = true;
+        }
+      }
+      for (const it of items) if (!it.hidden) normalizeItem(it);
+    }
+    return pack;
+  }
+
   global.SpecUtil = { toNum, judgeOne, judgeValue, formatSpec, parseSpecText };
+  global.FormUtil = { sfMarket, sfVisible, sfTag, formMarkets, isSpecLikeLabel, normalizePack, layoutNotesForItem };
 })(window);
 
 /* Data source: local plaintext (PC folder) or encrypted bundle (public site).
@@ -148,6 +329,7 @@
     if (forms) {
       const layouts = await tryFetchJson("data/layouts.json");
       state.mode = "local";
+      FormUtil.normalizePack(forms, layouts);
       state.forms = forms;
       state.layouts = layouts;
       return { mode: "local" };
@@ -162,6 +344,7 @@
 
   async function unlock(password, remember) {
     const payload = await decryptBundle(password, state.bundleText);
+    FormUtil.normalizePack(payload.forms, payload.layouts);
     state.forms = payload.forms;
     state.layouts = payload.layouts;
     state.templates = payload.templates || {};
@@ -757,6 +940,24 @@
     return out;
   }
 
+  function allowedMarketAddrs(record, form, sheetName) {
+    if (!form || !record || !record.market || typeof FormUtil === "undefined") return null;
+    let any = false;
+    const allow = new Set();
+    for (const it of form.items || []) {
+      if (it.hidden || it.sheet !== sheetName) continue;
+      for (const sf of it.subfields || []) {
+        if (FormUtil.sfMarket(sf)) any = true;
+        if (!FormUtil.sfVisible(record, sf)) continue;
+        for (const rd of ["first", "mid", "last"]) {
+          for (const f of (sf.rounds && sf.rounds[rd]) || []) if (f.addr) allow.add(f.addr);
+        }
+      }
+      if (it.remarkCell) allow.add(it.remarkCell);
+    }
+    return any ? allow : null;
+  }
+
   function buildFill(record, formItems, sheetName) {
     const fill = {
       date: record.date || "",
@@ -787,8 +988,10 @@
       }
     }
     if (!fill.layoutOnly) fill.overrides = specOverrides(record, form, sheetName);
+    const allowed = allowedMarketAddrs(record, form, sheetName);
     const vmap = (record.values && record.values[sheetName]) || {};
     for (const [addr, val] of Object.entries(vmap)) {
+      if (allowed && !allowed.has(addr)) continue;
       fill.values[sheetName + "!" + addr] = val;
     }
     const rmap = (record.remarks && record.remarks[sheetName]) || {};
@@ -902,7 +1105,7 @@
     return { html, metas };
   }
 
-  global.PrintEngine = { renderSheet, renderRecord, computeScale, colLetter, addrOf, buildFill, injectTime, formForSheet, specOverrides, addrRC };
+  global.PrintEngine = { renderSheet, renderRecord, computeScale, colLetter, addrOf, buildFill, injectTime, formForSheet, specOverrides, addrRC, allowedMarketAddrs };
 })(window);
 
 /* Fill the original xlsx template and download */
@@ -1089,16 +1292,8 @@
   const formById = (id) => state.forms.forms.find((f) => f.id === id);
   const itemIndex = {};
   function indexItems() { for (const f of state.forms.forms) for (const it of f.items) itemIndex[it.id] = it; }
-  function formMarkets(form) {
-    const s = new Set();
-    for (const it of form.items) for (const sf of it.subfields) if (sf.market) s.add(sf.market);
-    return [...s];
-  }
-  const MARKET_OF = { domestic: "내수", europe: "유럽" };
-  function sfVisible(rec, sf) {
-    if (!sf.market || !rec.market) return true;
-    return sf.market === MARKET_OF[rec.market];
-  }
+  const formMarkets = (form) => FormUtil.formMarkets(form);
+  const sfVisible = (rec, sf) => FormUtil.sfVisible(rec, sf);
   function overrideText(itemId) {
     const o = state.standards && state.standards.overrides && state.standards.overrides[itemId];
     return o ? o.specText : null;
@@ -1110,7 +1305,7 @@
   function specsFor(rec, it, sf) {
     if (rec && rec.specs && rec.specs[it.id] != null) return SpecUtil.parseSpecText(rec.specs[it.id]);
     const list = it.specs || [];
-    if (sf && sf.variant) {
+    if (sf && sf.variant && sf.variant !== "내수" && sf.variant !== "유럽") {
       const v = list.filter((s) => s.variant === sf.variant);
       if (v.length) return v;
     }
@@ -1151,6 +1346,7 @@
   function roundStats(rec, form, rd) {
     let total = 0, done = 0, ng = 0;
     for (const it of form.items) {
+      if (it.hidden) continue;
       const r = itemJudge(rec, it, rd);
       if (!r.total) continue;
       total++;
@@ -1191,11 +1387,14 @@
   function ngList(rec) {
     const form = formById(rec.formId); if (!form) return [];
     const out = [];
-    for (const it of form.items) for (const [rd] of ROUNDS) {
-      const r = itemJudge(rec, it, rd);
-      if (r.j !== "NG") continue;
-      const vals = visibleFields(rec, it, rd).map(({ f }) => getVal(rec, it.sheet, f.addr)).filter((v) => v && v.value !== "").map((v) => v.value);
-      out.push({ key: ikey(it, rd), it, rd, values: vals, issue: (rec.issues && rec.issues[ikey(it, rd)]) || {} });
+    for (const it of form.items) {
+      if (it.hidden) continue;
+      for (const [rd] of ROUNDS) {
+        const r = itemJudge(rec, it, rd);
+        if (r.j !== "NG") continue;
+        const vals = visibleFields(rec, it, rd).map(({ f }) => getVal(rec, it.sheet, f.addr)).filter((v) => v && v.value !== "").map((v) => v.value);
+        out.push({ key: ikey(it, rd), it, rd, values: vals, issue: (rec.issues && rec.issues[ikey(it, rd)]) || {} });
+      }
     }
     return out;
   }
@@ -1458,8 +1657,8 @@
   }
   function marketPicker(markets, cur) {
     if (!markets.length) return "";
-    return `<div class="field"><span class="lab">사양 (국내/유럽)</span><div class="seg">
-      <button type="button" data-act="r-market" data-m="domestic" class="${cur === "domestic" ? "on" : ""}">국내</button>
+    return `<div class="field"><span class="lab">사양 (내수/유럽)</span><div class="seg">
+      <button type="button" data-act="r-market" data-m="domestic" class="${cur === "domestic" ? "on" : ""}">내수</button>
       <button type="button" data-act="r-market" data-m="europe" class="${cur === "europe" ? "on" : ""}">유럽</button></div></div>`;
   }
 
@@ -1498,6 +1697,7 @@
     const tabs = ROUNDS.map(([k, l]) => { const s = roundStats(rec, form, k); return `<button data-act="round" data-r="${k}" class="${rd === k ? "on" : ""}">${l} <small>${s.done}/${s.total}</small>${s.ng ? `<i class="dot-ng"></i>` : ""}</button>`; }).join("");
     let items = "", lastProc = null, shown = 0;
     for (const it of form.items) {
+      if (it.hidden) continue;
       const fields = visibleFields(rec, it, rd);
       if (!fields.length) continue;
       const ij = itemJudge(rec, it, rd);
@@ -1519,7 +1719,7 @@
         <div><div class="eyebrow"><a href="#/history">검사관리</a> · ${bName(rec.building)}</div>
           <h1>${esc(form.name)} ${statusBadge}</h1>
           <div class="muted">${esc((form.partName || "").replace(/\n/g, " / "))}</div>
-          <div class="muted">${esc(rec.date)} · ${esc(rec.inspector || "-")}${rec.market ? " · " + (rec.market === "europe" ? "유럽" : "국내") + " 사양" : ""} <span id="saved-ind" class="saved"></span></div>
+          <div class="muted">${esc(rec.date)} · ${esc(rec.inspector || "-")}${rec.market ? " · " + (rec.market === "europe" ? "유럽" : "내수") + " 사양" : ""} <span id="saved-ind" class="saved"></span></div>
         </div>
         <div class="head-actions">
           <button class="btn" data-act="export" data-id="${rec.id}">엑셀</button>
@@ -1535,7 +1735,7 @@
       </div>
       <div class="toolbar">
         <div class="seg">${[["all", "전체"], ["empty", "미입력"], ["ng", "부적합"], ["key", "중점"]].map(([k, l]) => `<button data-act="filter" data-f="${k}" class="${state.filter === k ? "on" : ""}">${l}</button>`).join("")}</div>
-        ${markets.length ? `<div class="seg">${[["domestic", "국내"], ["europe", "유럽"]].map(([k, l]) => `<button data-act="market" data-m="${k}" class="${rec.market === k ? "on" : ""}" ${edit ? "" : "disabled"}>${l}</button>`).join("")}</div>` : ""}
+        ${markets.length ? `<div class="seg">${[["domestic", "내수"], ["europe", "유럽"]].map(([k, l]) => `<button data-act="market" data-m="${k}" class="${rec.market === k ? "on" : ""}" ${edit ? "" : "disabled"}>${l}</button>`).join("")}</div>` : ""}
         ${prev && edit ? `<button class="btn ghost sm" data-act="copy-prev" data-from="${prev}">${RLABEL[prev]} 값 복사</button>` : ""}
       </div>
       <div class="items">${items}</div>
@@ -1553,8 +1753,10 @@
     const subs = it.subfields.filter((sf) => sfVisible(rec, sf) && ((sf.rounds && sf.rounds[rd]) || []).length);
     for (const sf of subs) {
       const fields = sf.rounds[rd];
-      const tags = [sf.market, sf.sample, sf.variant].filter((x, i, a) => x && a.indexOf(x) === i && !/^[0-9ØΦФ.]/.test(x));
-      const subSpec = !changed && sf.specText && sf.specText !== it.specText ? `<span class="sub-spec">${esc(sf.specText)}</span>` : "";
+      const tags = FormUtil.sfTag(sf, it);
+      let subSpecText = !changed && sf.specText && sf.specText !== it.specText ? sf.specText : "";
+      if (subSpecText && /(앞|뒤)/.test(tags)) subSpecText = subSpecText.replace(/\s*[（(]?[앞뒤][）)]?/g, " ").replace(/\s+/g, " ").trim();
+      const subSpec = subSpecText ? `<span class="sub-spec">${esc(subSpecText)}</span>` : "";
       let inputs;
       if (it.inputType === "okng") {
         const f = fields[0], v = (getVal(rec, it.sheet, f.addr) || {}).value || "";
@@ -1570,7 +1772,7 @@
           return `<span class="in-wrap">${lab}<input type="text" inputmode="decimal" autocomplete="off" data-act="num" data-item="${esc(it.id)}" data-addr="${f.addr}" data-before="${esc(v)}" class="num ${jj === "OK" ? "ok" : jj === "NG" ? "ng" : ""}" value="${esc(v)}" ${dis}>${edit ? `<button class="pm" data-act="neg" tabindex="-1" title="부호 바꾸기">±</button>` : ""}</span>`;
         }).join("") + `</div>`;
       }
-      body += `<div class="subrow">${tags.length || subSpec ? `<div class="tag">${esc(tags.join(" / "))} ${subSpec}</div>` : ""}${inputs}</div>`;
+      body += `<div class="subrow">${tags || subSpec ? `<div class="tag">${esc(tags)} ${subSpec}</div>` : ""}${inputs}</div>`;
     }
     const remark = it.remarkCell ? ((rec.remarks[it.sheet] || {})[it.remarkCell] || "") : "";
     const mj = (rec.manual || {})[ikey(it, rd)] || "";
@@ -1579,6 +1781,7 @@
         <div class="no">${it.no != null ? esc(it.no) : ""}${it.specialChar ? ` <span class="star" title="중점 관리">★중점</span>` : ""}</div>
         <h3>${esc(it.name || "(항목)")}</h3>
         <div class="spec">${esc(spec)}${changed ? ` <span class="badge warn" title="기준정보에서 변경된 SPEC (원래: ${esc(it.specText)})">변경</span>` : ""}</div>
+        ${(it.notes && it.notes.length) ? `<div class="note tight">${esc(it.notes.join(" · "))}</div>` : ""}
       </div>
       <div class="item-right">
         <div class="judge-line"><span>측정값</span><b class="jl ${ij.j === "NG" ? "ng" : ij.j === "OK" ? "ok" : ""}" data-jl="${esc(it.id)}">${judgeLabel(ij.j)}${ij.manual ? " (수동)" : ""}</b></div>
@@ -1654,7 +1857,7 @@
     const list = rows.length ? rows.map((r) => {
       const s = recStats(r), j = effJudgment(r), f = formById(r.formId);
       return `<div class="h-row">
-        <a class="h-main" href="#/inspect/${r.id}"><b>${esc(f ? f.name : r.formId)}</b><span class="muted">${esc(r.date)} · ${esc(r.inspector || "-")} · ${s.done}/${s.total}${r.market ? " · " + (r.market === "europe" ? "유럽" : "국내") : ""}</span></a>
+        <a class="h-main" href="#/inspect/${r.id}"><b>${esc(f ? f.name : r.formId)}</b><span class="muted">${esc(r.date)} · ${esc(r.inspector || "-")} · ${s.done}/${s.total}${r.market ? " · " + (r.market === "europe" ? "유럽" : "내수") : ""}</span></a>
         <span class="h-badges">${r.status === "final" ? `<span class="badge ok">완료</span>` : `<span class="badge warn">진행</span>`}${j ? `<span class="badge ${j === "NG" ? "ng" : "ok"}">${j}</span>` : ""}${Sync.isDirty(r) && Sync.cfg().url ? `<span class="badge off" title="아직 서버에 안 올라감">대기</span>` : ""}</span>
         <span class="h-acts"><a class="btn ghost sm" href="#/print/${r.id}">인쇄</a><button class="btn ghost sm" data-act="export" data-id="${r.id}">엑셀</button></span>
       </div>`;
@@ -1730,7 +1933,7 @@
         <label class="field"><span>차종</span><select id="std-form">${forms.map((f) => `<option value="${esc(f.id)}" ${f.id === form.id ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select></label>
         <p class="muted">${ed ? "SPEC을 고치면 <b>앞으로 등록하는 검사</b>부터 적용됩니다. 이미 등록된 검사는 그때 기준을 그대로 씁니다." : "SPEC 수정은 관리자만 할 수 있습니다."}</p>
       </div>
-      <div class="panel">${form.items.map((it) => {
+      <div class="panel">${form.items.filter((it) => !it.hidden).map((it) => {
         const o = overrideText(it.id);
         return `<div class="std-row">
           <div class="std-name"><b>${esc(it.no != null ? it.no + ". " : "")}${esc(it.name)}</b><span class="muted">${esc(it.process || "")}</span></div>
@@ -2041,6 +2244,7 @@
     const rec = state.rec, form = formById(rec.formId), to = state.round;
     let n = 0;
     for (const it of form.items) {
+      if (it.hidden) continue;
       for (const sf of it.subfields) {
         if (!sfVisible(rec, sf)) continue;
         const a = (sf.rounds && sf.rounds[from]) || [], b = (sf.rounds && sf.rounds[to]) || [];
